@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Panel admin — Bot WhatsApp</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <!-- Connexion -->
+    <div id="login" class="login hidden">
+        <form id="login-form" class="login-card">
+            <div class="logo">●</div>
+            <h1>Panel admin</h1>
+            <p class="muted">Bot WhatsApp</p>
+            <input id="login-password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
+            <button class="btn primary" type="submit">Se connecter</button>
+            <p id="login-error" class="error"></p>
+        </form>
+    </div>
+
+    <!-- Application -->
+    <div id="app" class="layout hidden">
+        <aside class="sidebar">
+            <div class="brand"><span class="logo small">●</span> Bot WhatsApp</div>
+            <nav>
+                <a href="#/" data-page="dashboard">Tableau de bord</a>
+                <a href="#/groupes" data-page="groupes">Groupes</a>
+                <a href="#/membres" data-page="membres">Membres</a>
+                <a href="#/sanctions" data-page="sanctions">Sanctions</a>
+                <a href="#/signalements" data-page="signalements">Signalements</a>
+                <a href="#/commandes" data-page="commandes">Commandes</a>
+            </nav>
+            <div class="sidebar-foot">
+                <div id="bot-state" class="state">…</div>
+                <button id="logout" class="btn ghost small">Se déconnecter</button>
+            </div>
+        </aside>
+        <main id="page" class="page"></main>
+    </div>
+
+    <!-- Fenêtre modale -->
+    <div id="modal" class="modal hidden">
+        <div class="modal-card">
+            <button class="modal-close" data-close>×</button>
+            <div id="modal-body"></div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <script src="app.js"></script>
+</body>
+</html>
