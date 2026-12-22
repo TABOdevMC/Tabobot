@@ -60,7 +60,7 @@ const openModal = (content) => { render($('#modal-body'), content); $('#modal').
 const closeModal = () => $('#modal').classList.add('hidden');
 
 const TYPES = { warn: ['Avertissement', 'orange'], mute: ['Mute', 'orange'], tempban: ['Exclusion', 'red'] };
-const STATES = { ready: 'Connecté', qr: 'En attente du QR code', starting: 'Démarrage…', disconnected: 'Déconnecté' };
+const STATES = { ready: 'Connecté', qr: 'En attente du QR code', code: 'En attente du code de connexion', starting: 'Démarrage…', disconnected: 'Déconnecté' };
 
 function sanctionState(s) {
     if (s.type === 'warn') return html`<span class="badge">—</span>`;
@@ -84,6 +84,22 @@ const groupFilterSelect = (id) => html`<label style="flex-direction:row;align-it
     <select id="${id}"><option value="">Tous les groupes</option>${groupOptions(groupFilter)}</select></label>`;
 const groupOptions = (selected) => (groups || []).map((g) => html`<option value="${g.id}" ${raw(g.id === selected ? 'selected' : '')}>${g.name}</option>`);
 
+// Pastilles de permissions cliquables pour un utilisateur (ou '@default') dans un groupe (ou en privé si chat vide)
+async function permsChips(container, user, chat) {
+    const q = `user=${encodeURIComponent(user)}${chat ? `&chat=${encodeURIComponent(chat)}` : ''}`;
+    const { perms: list } = await api('GET', `/api/perms?${q}`);
+    const perms = new Set(list);
+    render(container, html`<div class="chips">${meta.perms.map((p) => html`<span class="chip ${raw(perms.has(p) ? 'on' : '')}" data-perm="${p}">${p === '*' ? '* (tout)' : p}</span>`)}</div>`);
+    container.onclick = async (e) => {
+        const p = e.target.dataset.perm;
+        if (!p) return;
+        perms.has(p) ? perms.delete(p) : perms.add(p);
+        const r = await run(() => api('PUT', '/api/perms', { user, chat: chat || null, perms: [...perms] }), 'Permissions mises à jour');
+        if (r) e.target.classList.toggle('on', perms.has(p));
+        else perms.has(p) ? perms.delete(p) : perms.add(p);
+    };
+}
+
 // ---------- Pages ----------
 const pages = {
     async dashboard(el) {
@@ -94,6 +110,8 @@ const pages = {
                 <p class="muted">${s.me ? `Connecté en tant que ${s.me.name || ''} (+${s.me.id})` : STATES[s.status]}</p></div></div>
             ${s.qr ? html`<div class="card qr" style="margin-bottom:14px"><img src="${s.qr}" width="220" height="220" alt="QR code">
                 <div><h3>Connecte le bot</h3><p class="muted">Dans WhatsApp : Paramètres → Appareils connectés → Connecter un appareil, puis scanne ce code.<br>La page se met à jour toute seule.</p></div></div>` : ''}
+            ${s.pairingCode ? html`<div class="card qr" style="margin-bottom:14px"><div style="font-size:40px;font-weight:800;letter-spacing:6px;font-family:monospace">${s.pairingCode.length === 8 ? s.pairingCode.slice(0, 4) + '-' + s.pairingCode.slice(4) : s.pairingCode}</div>
+                <div><h3>Connecte le bot avec ce code</h3><p class="muted">Sur le téléphone du bot : WhatsApp → Appareils connectés → Connecter un appareil → « Se connecter avec un numéro de téléphone à la place », puis tape ce code.<br>La page se met à jour toute seule.</p></div></div>` : ''}
             <div class="grid stats">
                 <div class="card stat"><b>${fmtNum(t.users)}</b><span>membres connus</span></div>
                 <div class="card stat"><b>${fmtNum(t.messages)}</b><span>messages comptés</span></div>
@@ -155,7 +173,7 @@ const pages = {
         const list = $('#list', el);
         const load = async (q = '') => {
             const users = await api('GET', `/api/users?q=${encodeURIComponent(q)}`);
-            render(list, users.length ? html`<table><tr><th>Membre</th><th>Messages</th><th>Médias</th><th>Permissions</th><th>Dernier message</th></tr>
+            render(list, users.length ? html`<table><tr><th>Membre</th><th>Messages</th><th>Médias</th><th>Permissions en privé</th><th>Dernier message</th></tr>
                 ${users.map((u) => html`<tr class="clickable" data-user="${u.id}">
                     <td>${u.name || ''} <span class="muted">+${u.id}</span> ${u.owner ? html`<span class="badge green">admin</span>` : ''}</td>
                     <td>${fmtNum(u.messages)}</td><td>${fmtNum(u.medias)}</td>
@@ -223,6 +241,58 @@ const pages = {
         await load();
     },
 
+    async notifications(el) {
+        await loadGroups();
+        const LABELS = { mc: '⛏️ Serveur Minecraft', sanctions: '🛡️ Sanctions', reports: '🚨 Signalements', bot: '🤖 Bot' };
+        const chatLabel = (id) => (id.endsWith('@g.us') ? groupName(id) : `Privé +${id.split('@')[0]}`);
+        render(el, html`
+            <div class="page-head"><div><h2>Notifications</h2>
+                <p class="muted">Messages envoyés automatiquement dans une discussion. Aussi réglables avec ${meta.prefix}notif dans WhatsApp.</p></div></div>
+            <div class="card section"><h3>Nouvelle notification</h3>
+                <form class="row" id="n-form" style="align-items:flex-end">
+                    <label>Envoyer dans<select name="chat" id="n-chat"><option value="">Groupe…</option>${groupOptions()}<option value="private">Discussion privée (numéro)…</option></select></label>
+                    <label id="n-number-wrap" style="display:none">Numéro<input name="number" placeholder="33612345678"></label>
+                    <label>Type<select name="type" id="n-type">${Object.entries(LABELS).map(([k, v]) => html`<option value="${k}">${v}</option>`)}</select></label>
+                    <label id="n-target-wrap">Cible<span id="n-target"></span></label>
+                    <button class="btn primary">Ajouter</button>
+                </form></div>
+            <div id="list" class="table-wrap"></div>`);
+        const form = $('#n-form', el);
+        const targetField = () => {
+            const type = $('#n-type', el).value;
+            $('#n-target-wrap', el).style.display = type === 'bot' ? 'none' : '';
+            render($('#n-target', el), type === 'mc'
+                ? html`<input name="target" placeholder="play.exemple.com">`
+                : html`<select name="target"><option value="">Tous les groupes</option>${groupOptions()}</select>`);
+        };
+        $('#n-type', el).onchange = targetField;
+        $('#n-chat', el).onchange = (e) => { $('#n-number-wrap', el).style.display = e.target.value === 'private' ? '' : 'none'; };
+        targetField();
+
+        const list = $('#list', el);
+        const load = async () => {
+            const rows = await api('GET', '/api/notifs');
+            render(list, rows.length ? html`<table><tr><th>#</th><th>Discussion</th><th>Type</th><th>Cible</th><th>Créée</th><th></th></tr>
+                ${rows.map((n) => html`<tr><td>${n.id}</td><td>${chatLabel(n.chat)}</td><td>${LABELS[n.type] || n.type}</td>
+                    <td>${n.type === 'bot' ? '—' : n.type === 'mc' ? n.target : n.target ? groupName(n.target) : 'Tous les groupes'}</td>
+                    <td>${fmtDate(n.created)}<br><span class="muted">par ${n.by === 'panel' ? 'panel' : '+' + n.by}</span></td>
+                    <td><button class="btn small danger" data-del="${n.id}">Supprimer</button></td></tr>`)}</table>`
+                : html`<div class="empty">Aucune notification.</div>`);
+        };
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            const f = new FormData(form);
+            const chat = f.get('chat') === 'private' ? f.get('number') : f.get('chat');
+            const r = await run(() => api('POST', '/api/notifs', { chat, type: f.get('type'), target: f.get('target') || '' }), (x) => x.message);
+            if (r) load();
+        };
+        list.onclick = async (e) => {
+            const id = e.target.dataset.del;
+            if (id && confirm(`Supprimer la notification #${id} ?`)) { await run(() => api('DELETE', `/api/notifs/${id}`), 'Notification supprimée'); load(); }
+        };
+        await load();
+    },
+
     async commandes(el) {
         const cats = {};
         for (const c of meta.commands) (cats[c.category] ||= []).push(c);
@@ -242,7 +312,6 @@ async function userModal(id) {
     if (!groups) await loadGroups();
     const d = await api('GET', `/api/users/${id}${filterQuery()}`);
     const u = d.user;
-    const perms = new Set(u.perms);
 
     openModal(html`
         <h2>${u.name || 'Sans nom'} ${u.owner ? html`<span class="badge green">admin</span>` : ''}</h2>
@@ -257,9 +326,12 @@ async function userModal(id) {
             ${u.owner ? html`<p class="muted">Les admins de config.js ne peuvent pas être sanctionnés.</p>` : html`<button class="btn" id="u-sanction">Nouvelle sanction…</button>`}</div>
 
         <div class="section"><h3>Permissions</h3>
-            ${u.owner ? html`<p class="muted">Admin dans config.js : toutes les permissions.</p>` : html`
-            <div class="chips" id="u-perms">${meta.perms.map((p) => html`<span class="chip ${raw(perms.has(p) ? 'on' : '')}" data-perm="${p}">${p === '*' ? '* (tout)' : p}</span>`)}</div>
-            <p class="muted" style="margin-top:8px">Clique pour activer ou retirer. Une catégorie (ex. sanctions) donne toutes ses commandes.</p>`}</div>
+            ${u.owner ? html`<p class="muted">Admin dans config.js : toutes les permissions, partout.</p>` : html`
+            <label style="flex-direction:row;align-items:center;gap:8px;max-width:420px;margin-bottom:10px">Où
+                <select id="u-perms-scope"><option value="">En privé</option>${groupOptions(groupFilter)}</select></label>
+            <div id="u-perms"></div>
+            <p class="muted" style="margin-top:8px">Clique pour activer ou retirer. Une catégorie (ex. sanctions) donne toutes ses commandes.
+                Dans un groupe, le membre a aussi les permissions par défaut du groupe (fiche du groupe).</p>`}</div>
 
         <div class="section row" style="align-items:center">${groupFilterSelect('u-group')}
             <p class="muted" style="flex:1">Sanctions, trophées et signalements ${groupFilter ? 'de ce groupe' : 'de tous les groupes'}.</p></div>
@@ -289,13 +361,12 @@ async function userModal(id) {
     const reload = () => userModal(id);
     $('#u-group', body).onchange = (e) => { groupFilter = e.target.value; reload(); };
     $('#u-sanction', body)?.addEventListener('click', () => sanctionModal(id, null));
-    $('#u-perms', body)?.addEventListener('click', async (e) => {
-        const p = e.target.dataset.perm;
-        if (!p) return;
-        perms.has(p) ? perms.delete(p) : perms.add(p);
-        const r = await run(() => api('PUT', `/api/users/${id}/perms`, { perms: [...perms] }), 'Permissions mises à jour');
-        if (r) e.target.classList.toggle('on', perms.has(p));
-    });
+    if (!u.owner) {
+        const scope = $('#u-perms-scope', body);
+        const show = () => permsChips($('#u-perms', body), id, scope.value);
+        scope.onchange = show;
+        show();
+    }
     $('#u-trophies', body).onclick = async (e) => {
         const t = e.target.dataset.trophy;
         if (t && confirm('Retirer ce trophée ?')) { await run(() => api('DELETE', `/api/trophies/${t}`), 'Trophée retiré'); reload(); }
@@ -345,6 +416,11 @@ async function groupModal(id, onChange) {
             <div><button class="btn primary">Enregistrer</button></div>
         </form>
 
+        <div class="section"><h3>Permissions par défaut</h3>
+            <p class="muted" style="margin-bottom:8px">Données à tous les membres de ce groupe. Les commandes cochées s'affichent sans 🔒 dans ${meta.prefix}help ici.</p>
+            <div id="g-perms"></div>
+            <div id="g-perms-users" style="margin-top:10px"></div></div>
+
         <div class="section"><h3>Photo</h3>
             <div class="row" style="flex:0"><input type="file" id="g-photo" accept="image/jpeg,image/png,image/webp">
                 <button class="btn" id="g-photo-del">Supprimer la photo</button></div></div>
@@ -358,8 +434,8 @@ async function groupModal(id, onChange) {
 
         <div class="section"><h3>Membres (${g.participants.length})</h3>
             <form class="row" id="g-add" style="margin-bottom:10px">
-                <input name="numbers" placeholder="Numéros à ajouter, séparés par des virgules (ex. 33612345678)" required style="flex:3">
-                <button class="btn">Ajouter</button></form>
+                <input name="numbers" placeholder="Numéros à ${meta.directAdd ? 'ajouter' : 'inviter (lien envoyé en privé)'}, séparés par des virgules (ex. 33612345678)" required style="flex:3">
+                <button class="btn">${meta.directAdd ? 'Ajouter' : 'Inviter'}</button></form>
             <div class="table-wrap"><table id="g-members"><tr><th>Membre</th><th>Rôle</th><th>Messages</th><th></th></tr>
             ${g.participants.map((p) => html`<tr>
                 <td>${p.name || ''} <span class="muted">+${p.number}</span> ${p.isBot ? html`<span class="badge green">bot</span>` : ''} ${p.isOwner && !p.isBot ? html`<span class="badge green">admin du bot</span>` : ''}</td>
@@ -373,6 +449,14 @@ async function groupModal(id, onChange) {
             <button class="btn danger" id="g-leave">Faire quitter le groupe au bot</button></div>`);
 
     const body = $('#modal-body');
+    permsChips($('#g-perms', body), '@default', id);
+    api('GET', `${base}/perms`).then((rows) => {
+        const own = rows.filter((r) => r.user !== '@default');
+        render($('#g-perms-users', body), own.length
+            ? html`<p class="muted">Membres avec des permissions en plus ici (modifiables depuis leur fiche) :</p>
+                <ul>${own.map((r) => html`<li><a href="#" data-user="${r.user}">+${r.user}</a> : ${r.perms.join(', ')}</li>`)}</ul>`
+            : html`<p class="muted">Aucun membre n'a de permission en plus dans ce groupe.</p>`);
+    }).catch(() => {});
     $('#g-info', body).onsubmit = async (e) => {
         e.preventDefault();
         const f = e.target;
@@ -473,7 +557,7 @@ async function sanctionModal(userId, onDone) {
 }
 
 // ---------- Navigation ----------
-const routes = { '': 'dashboard', groupes: 'groupes', membres: 'membres', sanctions: 'sanctions', signalements: 'signalements', commandes: 'commandes' };
+const routes = { '': 'dashboard', groupes: 'groupes', membres: 'membres', sanctions: 'sanctions', signalements: 'signalements', notifications: 'notifications', commandes: 'commandes' };
 
 async function route() {
     const name = routes[location.hash.replace(/^#\/?/, '')] || 'dashboard';
@@ -494,7 +578,7 @@ async function refreshState() {
         el.textContent = STATES[s.status] || s.status;
         // Sur le tableau de bord, on rafraîchit tant que le QR code est affiché ou que l'état change
         if ((routes[location.hash.replace(/^#\/?/, '')] || 'dashboard') === 'dashboard'
-            && ((refreshState.last !== undefined && s.status !== refreshState.last) || s.status === 'qr')) route();
+            && ((refreshState.last !== undefined && s.status !== refreshState.last) || s.status === 'qr' || s.status === 'code')) route();
         refreshState.last = s.status;
     } catch { /* déconnecté */ }
 }

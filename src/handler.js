@@ -1,5 +1,6 @@
 const config = require('../config');
-const { users, sanctions, cooldowns } = require('./db');
+const { users, sanctions, settings } = require('./db');
+const { cooldownFor, checkCooldownConfig } = require('./cooldowns');
 const { isOwner, canUse } = require('./perms');
 const { createContext } = require('./context');
 const { getSenderId, humanSend, formatDuration, chatIdOf } = require('./utils');
@@ -7,17 +8,12 @@ const { findForbidden, warn, deleteForEveryone } = require('./moderation');
 const { isActiveGroupMsg } = require('./groups');
 
 const lastUse = new Map(); // "user:commande" -> timestamp
-// Lu à chaque message pour suivre /reload
+// Lu à chaque message pour suivre /bot reload
 const isPrivateUser = (id) => (config.privateUsers || []).some((n) => String(n).replace(/\D/g, '') === id);
 
-function cooldownFor(user, command) {
-    const custom = cooldowns.get(user, command.name);
-    if (custom !== undefined) return custom;
-    return command.cooldown ?? config.cooldowns[command.name] ?? config.cooldowns.default;
-}
-
 function createHandler(client, commands) {
-    // Recherche dans la liste à chaque fois : /reload peut la remplacer
+    for (const p of checkCooldownConfig(commands)) console.log(`⚠️ config.js, cooldowns : ${p}`);
+    // Recherche dans la liste à chaque fois : /bot reload peut la remplacer
     const byName = { get: (n) => commands.find((c) => c.name === n || c.aliases?.includes(n)) };
 
     return async function onMessage(msg) {
@@ -42,9 +38,15 @@ function createHandler(client, commands) {
             // Messages privés (config.privateChats) : sinon, seuls les admins et config.privateUsers
             if (!isGroup && !config.privateChats && !isOwner(sender) && !isPrivateUser(sender)) return;
 
+            // Bot désactivé (/bot disable) : il ignore tout, sauf /bot pour ceux qui y ont droit
+            if (settings.isDisabled()) {
+                const cmd = isCommand ? byName.get(body.slice(config.prefix.length).trim().split(/\s+/)[0].toLowerCase()) : null;
+                if (cmd?.name !== 'bot' || !canUse(sender, cmd, isGroup ? chatId : undefined)) return;
+            }
+
             if (inactive) {
                 const cmd = byName.get(body.slice(config.prefix.length).trim().split(/\s+/)[0].toLowerCase());
-                if (!cmd?.allowInactiveGroup || !canUse(sender, cmd)) return; // silencieux pour les autres
+                if (!cmd?.allowInactiveGroup || !canUse(sender, cmd, isGroup ? chatId : undefined)) return; // silencieux pour les autres
             }
 
             const contact = await msg.getContact().catch(() => null);
@@ -82,7 +84,7 @@ function createHandler(client, commands) {
 
             const reply = (text) => humanSend(client, chatId, text, { quotedMessageId: msg.id._serialized });
 
-            if (!canUse(sender, command)) {
+            if (!canUse(sender, command, isGroup ? chatId : undefined)) {
                 await reply('⛔ Tu n\'as pas la permission d\'utiliser cette commande.');
                 return;
             }
@@ -100,6 +102,9 @@ function createHandler(client, commands) {
                 }
                 lastUse.set(key, Date.now());
             }
+
+            // Anti-ban : marque la discussion comme lue avant de répondre, comme une vraie personne
+            if (!msg.fromMe && config.antiBan?.markAsRead !== false) await client.sendSeen(chatId).catch(() => {});
 
             const ctx = await createContext(client, msg, command.name, args, commands);
             await command.run(ctx);

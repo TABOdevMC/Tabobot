@@ -8,7 +8,7 @@ let mode = 'NONE';
 let wanted = [];
 let overrides = new Map(); // groupes ajoutés (true) ou retirés (false) avec /group
 
-// Relit config.js et la base (au démarrage et avec /reload)
+// Relit config.js et la base (au démarrage et avec /bot reload)
 function reloadGroups() {
     mode = String(config.defaultGroupsMode || 'NONE').toUpperCase() === 'ALL' ? 'ALL' : 'NONE';
     wanted = (config.activeGroups || []).map(normalize).filter(Boolean);

@@ -1,4 +1,4 @@
-const { MessageMedia } = require('whatsapp-web.js');
+const { MessageMedia } = require('../wa/media');
 const { users, sanctions, trophies, reports } = require('../db');
 const { isOwner } = require('../perms');
 const { formatDate, mention } = require('../utils');
@@ -35,36 +35,42 @@ function stats(userId, scope) {
 
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function cardHtml(s, pic) {
+// Carte de profil dessinée en SVG puis convertie en JPEG par sharp (pas de navigateur)
+const cut = (s, max) => (String(s).length > max ? `${String(s).slice(0, max - 1)}…` : String(s));
+
+function cardSvg(s, pic) {
     const { u } = s;
     const initial = escapeHtml((u.name || '?').trim()[0]?.toUpperCase() || '?');
-    const tile = (label, value) => `<div class="tile"><b>${escapeHtml(value)}</b><span>${label}</span></div>`;
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-    * { box-sizing: border-box; margin: 0; }
-    body { width: 800px; height: 450px; font-family: 'Segoe UI', sans-serif; color: #eef2f0;
-           background: linear-gradient(135deg, #0b3d2e, #128c7e 60%, #25d366); padding: 36px; }
-    .card { height: 100%; background: rgba(0,0,0,.35); border-radius: 24px; padding: 32px; display: flex; flex-direction: column; gap: 24px; }
-    .head { display: flex; align-items: center; gap: 24px; }
-    .avatar { width: 120px; height: 120px; border-radius: 50%; border: 4px solid #25d366; object-fit: cover;
-              display: flex; align-items: center; justify-content: center; font-size: 56px; font-weight: 700; background: #075e54; }
-    h1 { font-size: 38px; } .sub { opacity: .75; font-size: 18px; margin-top: 4px; }
-    .rank { margin-left: auto; font-size: 44px; font-weight: 800; color: #25d366; }
-    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-    .tile { background: rgba(255,255,255,.08); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; }
-    .tile b { font-size: 28px; } .tile span { opacity: .7; font-size: 15px; }
-    .trophies { font-size: 16px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    </style></head><body><div class="card">
-      <div class="head">
-        ${pic ? `<img class="avatar" src="${pic}">` : `<div class="avatar">${initial}</div>`}
-        <div><h1>${escapeHtml(u.name || u.id)}</h1><div class="sub">+${escapeHtml(u.id)} · depuis le ${escapeHtml(formatDate(u.first_seen).split(' ')[0])}</div></div>
-        <div class="rank">#${s.rank}</div>
-      </div>
-      <div class="grid">
-        ${tile('messages', u.messages)}${tile('mots', u.words)}${tile('médias', u.medias)}${tile('stickers', u.stickers)}
-        ${tile('msg / jour', Math.round(u.messages / s.days))}${tile('commandes', u.commands)}${tile('trophées', s.trophies.length)}${tile('avertissements', s.warns)}
-      </div>
-      <div class="trophies">🏆 ${s.trophies.length ? escapeHtml(s.trophies.map((t) => t.trophy).join(' · ')) : 'Aucun trophée pour l\'instant'}</div>
-    </div></body></html>`;
+    const tiles = [
+        ['messages', u.messages], ['mots', u.words], ['médias', u.medias], ['stickers', u.stickers],
+        ['msg / jour', Math.round(u.messages / s.days)], ['commandes', u.commands], ['trophées', s.trophies.length], ['avertissements', s.warns],
+    ];
+    const tile = ([label, value], i) => {
+        const x = 68 + (i % 4) * 166;
+        const y = 206 + Math.floor(i / 4) * 84;
+        return `<rect x="${x}" y="${y}" width="152" height="74" rx="14" fill="#ffffff" fill-opacity=".08"/>
+            <text x="${x + 14}" y="${y + 36}" font-size="28" font-weight="700" fill="#eef2f0">${escapeHtml(cut(value, 9))}</text>
+            <text x="${x + 14}" y="${y + 60}" font-size="15" fill="#eef2f0" fill-opacity=".7">${escapeHtml(label)}</text>`;
+    };
+    const trophies = s.trophies.length ? `Trophées : ${s.trophies.map((t) => t.trophy).join(' · ')}` : 'Aucun trophée pour l\'instant';
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" font-family="Segoe UI, DejaVu Sans, Arial, sans-serif">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#0b3d2e"/><stop offset=".6" stop-color="#128c7e"/><stop offset="1" stop-color="#25d366"/>
+        </linearGradient>
+        <clipPath id="round"><circle cx="128" cy="128" r="56"/></clipPath>
+      </defs>
+      <rect width="800" height="450" fill="url(#bg)"/>
+      <rect x="36" y="36" width="728" height="378" rx="24" fill="#000000" fill-opacity=".35"/>
+      <circle cx="128" cy="128" r="60" fill="#075e54" stroke="#25d366" stroke-width="4"/>
+      ${pic ? `<image href="${pic}" x="72" y="72" width="112" height="112" clip-path="url(#round)" preserveAspectRatio="xMidYMid slice"/>`
+        : `<text x="128" y="148" font-size="56" font-weight="700" fill="#eef2f0" text-anchor="middle">${initial}</text>`}
+      <text x="212" y="122" font-size="38" font-weight="700" fill="#eef2f0">${escapeHtml(cut(u.name || u.id, 22))}</text>
+      <text x="212" y="154" font-size="18" fill="#eef2f0" fill-opacity=".75">+${escapeHtml(u.id)} · depuis le ${escapeHtml(formatDate(u.first_seen).split(' ')[0])}</text>
+      <text x="732" y="142" font-size="44" font-weight="800" fill="#25d366" text-anchor="end">#${s.rank}</text>
+      ${tiles.map(tile).join('')}
+      <text x="68" y="396" font-size="16" fill="#eef2f0" fill-opacity=".85">${escapeHtml(cut(trophies, 80))}</text>
+    </svg>`;
 }
 
 module.exports = [
@@ -102,16 +108,10 @@ module.exports = [
             const user = (await ctx.target()) || ctx.sender;
             const s = stats(user, ctx.scope);
             const pic = await profilePic(ctx.client, user);
-            const page = await ctx.client.pupBrowser.newPage();
-            try {
-                await page.setViewport({ width: 800, height: 450, deviceScaleFactor: 2 });
-                await page.setContent(cardHtml(s, pic), { waitUntil: 'load' });
-                const jpg = await page.screenshot({ type: 'jpeg', quality: 92 });
-                const media = new MessageMedia('image/jpeg', Buffer.from(jpg).toString('base64'), `carte-${user}.jpg`);
-                await ctx.reply(media);
-            } finally {
-                await page.close().catch(() => {});
-            }
+            const sharp = require('sharp');
+            // density 144 = image 2× plus grande (1600×900) pour qu'elle soit nette
+            const jpg = await sharp(Buffer.from(cardSvg(s, pic)), { density: 144 }).jpeg({ quality: 92 }).toBuffer();
+            await ctx.reply(MessageMedia.fromBuffer(jpg, 'image/jpeg', `carte-${user}.jpg`));
         },
     },
     {
@@ -167,7 +167,7 @@ module.exports = [
             const about = await contact?.getAbout().catch(() => null);
             const common = await contact?.getCommonGroups().catch(() => []) || [];
             const pic = await ctx.client.getProfilePicUrl(id).catch(() => null);
-            const perms = users.getPerms(user);
+            const perms = require('../perms').permsOf(user, ctx.scope);
 
             await ctx.reply([
                 `🔎 *Whois {@${user}}*`,

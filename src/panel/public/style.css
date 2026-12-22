@@ -40,7 +40,7 @@ nav a.active { background: var(--panel-2); color: var(--accent); font-weight: 60
 .state { font-size: 13px; display: flex; align-items: center; gap: 8px; }
 .state::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .state.ready::before { background: var(--accent); }
-.state.qr::before, .state.starting::before { background: var(--warn); }
+.state.qr::before, .state.code::before, .state.starting::before { background: var(--warn); }
 .state.disconnected::before { background: var(--danger); }
 
 .page { flex: 1; padding: 28px 32px; max-width: 1200px; }

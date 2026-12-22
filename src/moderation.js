@@ -3,7 +3,7 @@ const { sanctions } = require('./db');
 const { humanSend, normalizeText } = require('./utils');
 
 let forbidden = [];
-// Relit les mots interdits de config.js (au démarrage et avec /reload)
+// Relit les mots interdits de config.js (au démarrage et avec /bot reload)
 function reloadForbidden() {
     forbidden = (config.forbiddenWords || []).map(normalizeText).filter(Boolean);
 }
@@ -33,8 +33,23 @@ async function deleteForEveryone(msg) {
     }
 }
 
-// Réajoute quelqu'un au groupe (ou lui envoie une invitation s'il bloque les ajouts)
+// Envoie le lien d'invitation du groupe en privé (anti-ban : plus sûr qu'un ajout direct)
+async function sendInvite(chat, user) {
+    let code;
+    try {
+        code = await chat.getInviteCode();
+    } catch (e) {
+        return `Impossible d'obtenir le lien d'invitation (le bot doit être admin du groupe) : ${e.message}`;
+    }
+    await humanSend(chat.client, `${user}@c.us`,
+        `👋 Tu peux revenir dans le groupe *${chat.name || 'du bot'}* avec ce lien :\nhttps://chat.whatsapp.com/${code}`);
+    return 'Le lien d\'invitation lui a été envoyé en privé.';
+}
+
+// Réajoute quelqu'un au groupe : lien d'invitation en privé par défaut,
+// ajout direct seulement si antiBan.directAdd est à true dans config.js
 async function readd(chat, user) {
+    if (!config.antiBan?.directAdd) return sendInvite(chat, user);
     const res = await chat.addParticipants([`${user}@c.us`], { autoSendInviteV4: true });
     if (typeof res === 'string') return `Impossible de le réajouter : ${res}`;
     const r = Object.values(res || {})[0];
@@ -43,4 +58,4 @@ async function readd(chat, user) {
     return `Impossible de le réajouter (${r?.message || 'erreur inconnue'}).`;
 }
 
-module.exports = { findForbidden, reloadForbidden, warn, deleteForEveryone, readd };
+module.exports = { findForbidden, reloadForbidden, warn, deleteForEveryone, readd, sendInvite };

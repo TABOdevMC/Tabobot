@@ -1,4 +1,4 @@
-const { MessageMedia } = require('whatsapp-web.js');
+const { MessageMedia } = require('../wa/media');
 const config = require('../../config');
 const { rcon } = require('../rcon');
 

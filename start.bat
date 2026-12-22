@@ -15,9 +15,25 @@ if not exist node_modules (
     call npm install
 )
 
+rem Indique au bot qu'il est lance par ce fichier (/bot restart compte sur la boucle ci-dessous)
+set BOT_LAUNCHER=start.bat
+
 :loop
-call npm start
+node index.js
+set CODE=%errorlevel%
 echo.
-echo Le bot s'est arrete. Redemarrage dans 5 secondes (ferme la fenetre pour arreter)...
+rem 10 = /bot stop : on s'arrete
+if "%CODE%"=="10" goto stopped
+rem 11 = /bot restart : on relance tout de suite
+if "%CODE%"=="11" (
+    echo Redemarrage du bot...
+    goto loop
+)
+echo Le bot s'est arrete (code %CODE%). Redemarrage dans 5 secondes (ferme la fenetre pour arreter)...
 timeout /t 5 >nul
 goto loop
+
+:stopped
+echo Le bot a ete eteint avec /bot stop. Relance start.bat pour le rallumer.
+timeout /t 15
+exit /b 0

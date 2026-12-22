@@ -71,20 +71,59 @@ async function withMentions(client, text) {
 
 // ---------- Envoi "humain" ----------
 // 1. attente 1,5-2,5 s  2. "en train d'écrire" 1-3 s  3. envoi
-async function humanSend(client, chatId, content, options = {}) {
-    await sleep(rand(config.humanDelay.wait));
-    const chat = await client.getChatById(chatId).catch(() => null);
-    if (chat) {
-        await chat.sendStateTyping().catch(() => {});
-        await sleep(rand(config.humanDelay.typing));
-        await chat.clearState().catch(() => {});
+// ---------- File d'envoi (anti-ban) ----------
+// Tous les messages du bot passent par une seule file : un message à la fois,
+// et au plus antiBan.maxMessagesPerMinute messages par minute (les autres attendent leur tour).
+let sendQueue = Promise.resolve();
+const sentTimes = []; // heures d'envoi de la dernière minute
+const SEND_TIMEOUT = 5 * 60e3; // un envoi bloqué ne bloque pas la file plus de 5 min
+
+function enqueue(task) {
+    const run = sendQueue.then(task, task);
+    // La file passe au suivant quand l'envoi est fini (ou après SEND_TIMEOUT)
+    sendQueue = Promise.race([run, sleep(SEND_TIMEOUT)]).catch(() => {});
+    return run;
+}
+
+async function waitRateLimit() {
+    const max = Number(config.antiBan?.maxMessagesPerMinute) || 0;
+    if (max <= 0) return; // 0 = pas de limite
+    for (;;) {
+        const now = Date.now();
+        while (sentTimes.length && sentTimes[0] <= now - 60e3) sentTimes.shift();
+        if (sentTimes.length < max) return;
+        await sleep(sentTimes[0] + 60e3 - now + 50);
     }
-    if (typeof content === 'string' && /\{@\d+\}/.test(content)) {
-        const res = await withMentions(client, content);
-        content = res.text;
-        options.mentions = [...(options.mentions || []), ...res.mentions];
-    }
-    return client.sendMessage(chatId, content, options);
+}
+
+// Nombre de messages en attente dans la file (affiché dans la console si ça s'accumule)
+let waiting = 0;
+
+function humanSend(client, chatId, content, options = {}) {
+    waiting++;
+    if (waiting > 10 && waiting % 10 === 1) console.log(`⏳ ${waiting} messages en attente d'envoi (limite anti-ban).`);
+    return enqueue(async () => {
+        try {
+            await waitRateLimit();
+            await sleep(rand(config.humanDelay.wait));
+            const chat = await client.getChatById(chatId).catch(() => null);
+            if (chat) {
+                await chat.sendStateTyping().catch(() => {});
+                await sleep(rand(config.humanDelay.typing));
+                await chat.clearState().catch(() => {});
+            }
+            if (typeof content === 'string' && /\{@\d+\}/.test(content)) {
+                const res = await withMentions(client, content);
+                content = res.text;
+                options.mentions = [...(options.mentions || []), ...res.mentions];
+            }
+            const sent = await client.sendMessage(chatId, content, options);
+            sentTimes.push(Date.now());
+            return sent;
+        } finally {
+            waiting--;
+        }
+    });
 }
 
 // ---------- Durées ----------
@@ -107,7 +146,7 @@ function formatDuration(ms) {
 const formatDate = (ts) => new Date(ts).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
 
 module.exports = {
-    chatIdOf,
+    chatIdOf, pendingSends: () => waiting,
     sleep, rand, digits, normalizeText,
     resolveUserId, getSenderId, mention, withMentions, humanSend,
     parseDuration, formatDuration, formatDate,

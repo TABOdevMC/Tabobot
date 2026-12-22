@@ -4,12 +4,13 @@ const config = require('../config');
 const { reloadOwners } = require('./perms');
 const { reloadForbidden } = require('./moderation');
 const { reloadGroups } = require('./groups');
+const { checkCooldownConfig } = require('./cooldowns');
 
 const CONFIG_PATH = require.resolve('../config');
 const COMMANDS_DIR = path.join(__dirname, 'commands');
 
 // Réglages lus une seule fois au démarrage : les changer demande un redémarrage
-const NEED_RESTART = ['panel', 'browserPath', 'ffmpegPath'];
+const NEED_RESTART = ['panel', 'connectionMode', 'botNumber', 'ffmpegPath'];
 
 function loadCommands() {
     return fs.readdirSync(COMMANDS_DIR)
@@ -59,7 +60,7 @@ function reloadAll(commands) {
     reloadOwners();
     reloadForbidden();
     reloadGroups();
-    return { commands: count, needRestart };
+    return { commands: count, needRestart, cooldownProblems: checkCooldownConfig(commands) };
 }
 
 module.exports = { loadCommands, reloadAll };

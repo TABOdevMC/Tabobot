@@ -1,8 +1,10 @@
-const { MessageMedia } = require('whatsapp-web.js');
+const { MessageMedia } = require('../wa/media');
 const { users } = require('../db');
 const { isOwner } = require('../perms');
 const { resolveUserId, digits } = require('../utils');
 const { isActiveGroup } = require('../groups');
+const { sendInvite } = require('../moderation');
+const config = require('../../config');
 
 // Routes du panel pour gérer les groupes WhatsApp du bot
 function registerGroupRoutes(app, client, { needReady }) {
@@ -121,6 +123,12 @@ function registerGroupRoutes(app, client, { needReady }) {
         if (!chat) return;
         const numbers = String(req.body?.numbers || '').split(/[\s,;]+/).map(digits).filter((n) => n.length >= 8);
         if (!numbers.length) return res.status(400).json({ error: 'Aucun numéro valide.' });
+        // Anti-ban : par défaut, lien d'invitation envoyé en privé au lieu d'un ajout direct
+        if (!config.antiBan?.directAdd) {
+            const lines = [];
+            for (const n of numbers) lines.push(`+${n} : ${await sendInvite(chat, n).catch((e) => `échec (${e.message})`)}`);
+            return res.json({ ok: true, message: lines.join(' · ') });
+        }
         try {
             const r = await chat.addParticipants(numbers.map((n) => `${n}@c.us`), { autoSendInviteV4: true });
             if (typeof r === 'string') return res.status(400).json({ error: r });

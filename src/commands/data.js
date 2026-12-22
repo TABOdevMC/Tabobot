@@ -35,6 +35,7 @@ module.exports = [
 
             const file = backup();
             const c = clearAll();
+            require('../db').events.emit('bot', { action: 'clearAll', by: ctx.sender });
             await ctx.reply([
                 '🗑️ *Données effacées*',
                 '',

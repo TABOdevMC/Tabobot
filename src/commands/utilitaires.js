@@ -1,8 +1,8 @@
-const { MessageMedia } = require('whatsapp-web.js');
+const { MessageMedia } = require('../wa/media');
 const AdmZip = require('adm-zip');
 const config = require('../../config');
 const { cooldowns } = require('../db');
-const { canUse } = require('../perms');
+const { canUse, isOpenTo } = require('../perms');
 const { formatDate } = require('../utils');
 
 const category = 'utilitaires';
@@ -15,13 +15,14 @@ const CATEGORIES = {
     medias: '🖼️ Médias',
     permissions: '🔑 Permissions',
     groupes: '👥 Groupes',
+    notifs: '🔔 Notifications',
 };
 
 let ai = null;
 let aiKey = null;
 function gemini() {
     if (!config.gemini.apiKey) return null;
-    if (!ai || aiKey !== config.gemini.apiKey) { // nouvelle clé après /reload
+    if (!ai || aiKey !== config.gemini.apiKey) { // nouvelle clé après /bot reload
         aiKey = config.gemini.apiKey;
         const { GoogleGenAI } = require('@google/genai');
         ai = new GoogleGenAI({ apiKey: config.gemini.apiKey });
@@ -46,13 +47,16 @@ module.exports = [
                     `*${p}${cmd.name}* ${cmd.usage || ''}`,
                     cmd.description,
                     cmd.aliases?.length ? `Alias : ${cmd.aliases.map((a) => p + a).join(', ')}` : null,
-                    cmd.ownerOnly ? '👑 Réservée aux admins de config.js' : cmd.admin ? '🔒 Réservée aux admins (permission « ' + cmd.name + ' » ou « ' + cmd.category + ' »)' : null,
+                    cmd.ownerOnly ? '👑 Réservée aux admins de config.js'
+                        : !cmd.admin ? null
+                            : isOpenTo(cmd, ctx.scope) ? '✅ Ouverte à tous dans ce groupe (permissions par défaut)'
+                                : '🔒 Demande la permission « ' + cmd.name + ' » ou « ' + cmd.category + ' »' + (ctx.scope ? ' dans ce groupe' : ''),
                 ].filter(Boolean).join('\n'));
             }
             const sections = Object.entries(CATEGORIES).map(([key, title]) => {
-                const cmds = ctx.commands.filter((c) => c.category === key && canUse(ctx.sender, c));
+                const cmds = ctx.commands.filter((c) => c.category === key && canUse(ctx.sender, c, ctx.scope));
                 if (!cmds.length) return null;
-                return `*${title}*\n${cmds.map((c) => `${c.ownerOnly ? '👑' : c.admin ? '🔒' : '•'} ${p}${c.name} ${c.usage || ''}`.trimEnd()).join('\n')}`;
+                return `*${title}*\n${cmds.map((c) => `${c.ownerOnly ? '👑' : isOpenTo(c, ctx.scope) ? '•' : '🔒'} ${p}${c.name} ${c.usage || ''}`.trimEnd()).join('\n')}`;
             }).filter(Boolean);
             await ctx.reply(`🤖 *Commandes disponibles*\n\n${sections.join('\n\n')}\n\n${p}help <commande> pour plus de détails.`);
         },

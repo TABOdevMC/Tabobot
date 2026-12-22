@@ -4,7 +4,7 @@ const express = require('express');
 const QRCode = require('qrcode');
 const config = require('../../config');
 const state = require('../state');
-const { users, sanctions, reports, trophies, cooldowns } = require('../db');
+const { users, sanctions, reports, trophies, cooldowns, notifs, DEFAULT_PERMS } = require('../db');
 const { isOwner } = require('../perms');
 const { humanSend, parseDuration, formatDuration, digits, sleep, mention } = require('../utils');
 const { warn, readd } = require('../moderation');
@@ -61,6 +61,7 @@ function startPanel(client, commands) {
         res.json({
             status: state.status,
             qr: state.status === 'qr' && state.qr ? await QRCode.toDataURL(state.qr, { margin: 1, width: 280 }) : null,
+            pairingCode: state.status === 'code' ? state.pairingCode : null,
             me: ready() ? { id: client.info.wid.user, name: client.info.pushname } : null,
             startedAt: state.startedAt,
             readyAt: state.readyAt,
@@ -77,6 +78,7 @@ function startPanel(client, commands) {
             perms: [...new Set(['*', ...admin.map((c) => c.category), ...admin.map((c) => c.name)])],
             forbiddenWords: config.forbiddenWords,
             groupsMode: groupsMode(),
+            directAdd: !!config.antiBan?.directAdd,
             admins: ready() ? [...new Set([...config.admins, `${client.info.wid.user} (compte du bot)`])] : config.admins,
         });
     });
@@ -138,12 +140,30 @@ function startPanel(client, commands) {
         });
     });
 
-    app.put('/api/users/:id/perms', (req, res) => {
-        const valid = new Set(['*', ...commands.filter((c) => c.admin && !c.ownerOnly).flatMap((c) => [c.name, c.category])]);
+    // Permissions : chat = id du groupe (sinon en privé) ; user = numéro, ou '@default' (tous les membres du groupe)
+    const validPermSet = () => new Set(['*', ...commands.filter((c) => c.admin && !c.ownerOnly).flatMap((c) => [c.name, c.category])]);
+    const permScope = (src) => {
+        const user = String(src.user || '');
+        const chat = src.chat ? String(src.chat) : undefined;
+        if (chat && !chat.endsWith('@g.us')) return { error: 'Groupe invalide' };
+        if (user === DEFAULT_PERMS ? !chat : !/^\d{6,20}$/.test(user)) return { error: 'Utilisateur invalide' };
+        return { user, chat };
+    };
+    app.get('/api/perms', (req, res) => {
+        const s = permScope(req.query);
+        if (s.error) return res.status(400).json({ error: s.error });
+        res.json({ perms: users.getPerms(s.user, s.chat), owner: isOwner(s.user) });
+    });
+    app.put('/api/perms', (req, res) => {
+        const s = permScope(req.body || {});
+        if (s.error) return res.status(400).json({ error: s.error });
+        const valid = validPermSet();
         const perms = [...new Set((req.body?.perms || []).filter((p) => valid.has(p)))];
-        users.setPerms(req.params.id, perms);
+        users.setPerms(s.user, perms, 'panel', s.chat);
         res.json({ perms });
     });
+    // Permissions données dans un groupe (par défaut et par membre)
+    app.get('/api/groups/:id/perms', (req, res) => res.json(users.groupPerms(req.params.id)));
 
     app.post('/api/users/:id/trophies', async (req, res) => {
         const trophy = String(req.body?.trophy || '').trim();
@@ -188,7 +208,7 @@ function startPanel(client, commands) {
         if (type === 'warn') {
             await warn(client, chat, user, reason, 'panel');
         } else if (type === 'mute') {
-            sanctions.deactivate(user, chat, 'mute');
+            sanctions.deactivate(user, chat, 'mute', 'panel', false);
             const id = sanctions.add({ user, chat, type, reason, by: 'panel', expires: duration ? Date.now() + duration : null });
             await humanSend(client, chat, `🔇 {@${user}} est mute ${duration ? `pour ${formatDuration(duration)}` : 'sans limite de durée'} (#${id}).\nRaison : ${reason}`);
         } else {
@@ -208,18 +228,45 @@ function startPanel(client, commands) {
     app.post('/api/sanctions/:id/end', async (req, res) => {
         const s = sanctions.get(Number(req.params.id));
         if (!s) return res.status(404).json({ error: 'Sanction introuvable' });
-        sanctions.deactivateId(s.id);
+        sanctions.deactivateId(s.id, 'panel');
         let message = 'Sanction terminée.';
         if (s.type === 'tempban' && ready() && s.chat) {
             message = await readd(await client.getChatById(s.chat), s.user).catch((e) => `Réajout impossible : ${e.message}`);
         }
         res.json({ ok: true, message });
     });
-    app.delete('/api/sanctions/:id', (req, res) => res.json({ ok: sanctions.delete(Number(req.params.id)) }));
+    app.delete('/api/sanctions/:id', (req, res) => res.json({ ok: sanctions.delete(Number(req.params.id), 'panel') }));
 
     // ---------- Signalements ----------
     app.get('/api/reports', (req, res) => res.json(reports.list(300, undefined, chatFilter(req))));
-    app.delete('/api/reports/:id', (req, res) => res.json({ ok: reports.delete(Number(req.params.id)) }));
+    app.delete('/api/reports/:id', (req, res) => res.json({ ok: reports.delete(Number(req.params.id), 'panel') }));
+
+    // ---------- Notifications ----------
+    const NOTIF_TYPES = ['mc', 'sanctions', 'reports', 'bot'];
+    app.get('/api/notifs', (req, res) => res.json(notifs.list()));
+    app.post('/api/notifs', (req, res) => {
+        const type = String(req.body?.type || '');
+        let chat = String(req.body?.chat || '').trim();
+        let target = String(req.body?.target || '').trim().toLowerCase() || null;
+        if (!NOTIF_TYPES.includes(type)) return res.status(400).json({ error: 'Type de notification invalide.' });
+        // Discussion qui reçoit : un groupe (id) ou un numéro (discussion privée)
+        if (!chat.endsWith('@g.us') && !chat.endsWith('@c.us')) {
+            const n = chat.replace(/\D/g, '');
+            if (n.length < 8) return res.status(400).json({ error: 'Choisis un groupe ou donne un numéro.' });
+            chat = `${n}@c.us`;
+        }
+        if (type === 'mc') {
+            target = target || config.minecraft.defaultServer;
+            if (!/^[a-z0-9.\-:]+$/i.test(target || '')) return res.status(400).json({ error: 'Adresse du serveur invalide.' });
+        } else if (type === 'bot') {
+            target = null;
+        } else if (target && !target.endsWith('@g.us')) {
+            return res.status(400).json({ error: 'Groupe surveillé invalide.' });
+        }
+        const r = notifs.add(chat, type, target, 'panel');
+        res.json({ ok: true, ...r, message: r.created ? 'Notification ajoutée' : 'Cette notification existe déjà' });
+    });
+    app.delete('/api/notifs/:id', (req, res) => res.json({ ok: notifs.delete(Number(req.params.id)) }));
 
     // ---------- Interface ----------
     app.use(express.static(path.join(__dirname, 'public')));

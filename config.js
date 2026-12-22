@@ -35,8 +35,12 @@ module.exports = {
         // '33698765432',
     ],
 
-    // Navigateur utilisé par WhatsApp Web (Edge, déjà installé sur Windows)
-    browserPath: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    // Connexion à WhatsApp :
+    //   'QRCODE' = scanner un QR code (console ou panel admin)
+    //   'CODE'   = « Se connecter avec un numéro de téléphone » : le bot affiche un code à 8 caractères
+    //              (console et panel) à taper dans WhatsApp. Remplis botNumber avec le numéro du compte du bot.
+    connectionMode: 'QRCODE',
+    botNumber: '', // numéro du compte du bot, au format international sans "+" ni espaces (ex. '33612345678')
 
     // Chemin de ffmpeg (nécessaire pour /sticker sur une vidéo ou un gif)
     ffmpegPath: 'ffmpeg',
@@ -53,13 +57,25 @@ module.exports = {
         typing: [1000, 3000], // 2. "en train d'écrire..."
     },
 
+    // Protections contre le ban WhatsApp
+    antiBan: {
+        maxMessagesPerMinute: 20, // messages max envoyés par le bot par minute, tous groupes confondus (0 = pas de limite)
+        directAdd: false,         // false = /unban et le panel envoient le lien d'invitation en privé ; true = ajout direct dans le groupe (plus risqué)
+        markAsRead: true,         // marque la discussion comme lue avant de répondre à une commande
+    },
+
     // Anti contenu interdit : mots ou phrases (majuscules et accents ignorés)
     forbiddenWords: [
         'motinterdit',
         'une phrase interdite',
     ],
 
-    // Cooldowns par défaut, en secondes (modifiables par utilisateur avec /cooldown)
+    // Cooldowns des commandes, en secondes : temps d'attente entre deux utilisations d'une commande par un même membre.
+    //   - une ligne par commande : nom ou alias, avec ou sans "/" (ex. ia: 20, '/sticker': 5)
+    //   - 0 = pas de cooldown ; default = commandes non listées ici
+    //   - les owners (admins de config.js et compte du bot) n'ont jamais de cooldown
+    //   - un cooldown donné à un membre avec /cooldown (ou dans le panel) passe avant celui-ci
+    //   - pris en compte avec /bot reload, sans redémarrer
     cooldowns: {
         default: 3,
         ia: 20,
@@ -67,6 +83,7 @@ module.exports = {
         dl: 30,
         export: 60,
         status: 10,
+        report: 60,
     },
 
     // IA (Gemini) : clé à créer sur https://aistudio.google.com/apikey
@@ -79,6 +96,7 @@ module.exports = {
     // Serveur Minecraft
     minecraft: {
         defaultServer: 'play.example.com',
+        notifIntervalSeconds: 60, // /notif mc : vérifie les serveurs suivis toutes les X secondes (30 min)
         rcon: {
             host: '127.0.0.1',
             port: 25575,
@@ -92,7 +110,9 @@ module.exports = {
         allowedExtensions: [],
         maxSizeMB: 50,          // /dl <lien> : taille max envoyée en un seul fichier (60 max)
         partSizeMB: 40,         // /dl <lien> multiple : taille de chaque partie (60 max : au-delà, WhatsApp Web plante)
-        maxMultipleSizeMB: 20000, // /dl <lien> multiple : taille max du fichier complet
+        maxMultipleSizeMB: 2000,  // /dl <lien> multiple : taille max du fichier complet
+        partDelaySeconds: [15, 30], // /dl <lien> multiple : pause entre deux parties, en secondes (anti-ban)
+        maxPartsPerHour: 60,      // /dl <lien> multiple : parties max envoyées par heure, tous /dl confondus (0 = pas de limite)
     },
 
     // /export : nombre de messages exportés si aucun nombre n'est donné

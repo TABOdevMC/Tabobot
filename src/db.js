@@ -61,6 +61,41 @@ CREATE TABLE IF NOT EXISTS cooldowns (
 );
 `);
 
+db.exec(`CREATE TABLE IF NOT EXISTS notifs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat TEXT NOT NULL,     -- discussion qui reçoit les notifs
+    type TEXT NOT NULL,     -- mc | sanctions | reports | bot
+    target TEXT,            -- serveur (mc), groupe surveillé (sanctions/reports) ou NULL
+    by TEXT,
+    created INTEGER NOT NULL
+)`);
+
+db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)');
+
+// Permissions par groupe (user = '@default' : permissions par défaut de tous les membres du groupe)
+// Les permissions en privé restent dans users.perms.
+db.exec(`CREATE TABLE IF NOT EXISTS group_perms (
+    chat TEXT NOT NULL,
+    user TEXT NOT NULL,
+    perms TEXT NOT NULL,
+    PRIMARY KEY (chat, user)
+)`);
+const DEFAULT_PERMS = '@default';
+
+// Réglages gardés entre deux démarrages (ex. bot désactivé avec /bot disable)
+const settings = {
+    get: (key) => {
+        const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+        return row ? JSON.parse(row.value) : undefined;
+    },
+    set: (key, value) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run(key, JSON.stringify(value)),
+    isDisabled: () => settings.get('disabled') === true,
+};
+
+// Événements (sanctions, signalements, changements du bot) : écoutés par src/notify.js
+const events = new (require('events'))();
+
 // Mise à jour des anciennes bases : les trophées sont maintenant liés à un groupe
 if (!db.prepare('PRAGMA table_info(trophies)').all().some((c) => c.name === 'chat')) {
     db.exec('ALTER TABLE trophies ADD COLUMN chat TEXT');
@@ -90,30 +125,69 @@ const users = {
         .all(`%${q}%`, `%${q}%`, limit),
     totals: () => db.prepare('SELECT COUNT(*) AS users, COALESCE(SUM(messages), 0) AS messages, COALESCE(SUM(commands), 0) AS commands FROM users').get(),
     rank: (id) => db.prepare('SELECT COUNT(*) + 1 AS rank FROM users WHERE messages > (SELECT messages FROM users WHERE id = ?)').get(id)?.rank,
-    getPerms: (id) => JSON.parse(users.get(id)?.perms || '[]'),
-    setPerms(id, perms) {
-        users.ensure(id);
-        db.prepare('UPDATE users SET perms = ? WHERE id = ?').run(JSON.stringify(perms), id);
+    // Permissions : chat = id d'un groupe → permissions dans ce groupe ; sans chat → permissions en privé.
+    // id = DEFAULT_PERMS ('@default') avec un groupe → permissions par défaut de tous les membres du groupe.
+    getPerms(id, chat) {
+        if (!chat) return JSON.parse(users.get(id)?.perms || '[]');
+        return JSON.parse(db.prepare('SELECT perms FROM group_perms WHERE chat = ? AND user = ?').get(chat, id)?.perms || '[]');
     },
+    setPerms(id, perms, by = null, chat = undefined) {
+        const before = users.getPerms(id, chat);
+        if (!chat) {
+            users.ensure(id);
+            db.prepare('UPDATE users SET perms = ? WHERE id = ?').run(JSON.stringify(perms), id);
+        } else if (perms.length) {
+            db.prepare('INSERT INTO group_perms (chat, user, perms) VALUES (?, ?, ?) ON CONFLICT(chat, user) DO UPDATE SET perms = excluded.perms')
+                .run(chat, id, JSON.stringify(perms));
+        } else {
+            db.prepare('DELETE FROM group_perms WHERE chat = ? AND user = ?').run(chat, id);
+        }
+        const added = perms.filter((p) => !before.includes(p));
+        const removed = before.filter((p) => !perms.includes(p));
+        if (added.length || removed.length) events.emit('bot', { action: 'perms', user: id, chat, added, removed, by });
+    },
+    // Toutes les permissions d'un groupe : [{ user, perms }]
+    groupPerms: (chat) => db.prepare('SELECT user, perms FROM group_perms WHERE chat = ? ORDER BY user').all(chat)
+        .map((r) => ({ user: r.user, perms: JSON.parse(r.perms) })),
+    // Groupes où un membre a des permissions : [{ chat, perms }]
+    permsByGroup: (id) => db.prepare('SELECT chat, perms FROM group_perms WHERE user = ?').all(id)
+        .map((r) => ({ chat: r.chat, perms: JSON.parse(r.perms) })),
 };
 
 const sanctions = {
-    add: ({ user, chat, type, reason, by, expires = null }) =>
-        Number(db.prepare('INSERT INTO sanctions (user, chat, type, reason, by, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .run(user, chat, type, reason, by, now(), expires).lastInsertRowid),
+    add({ user, chat, type, reason, by, expires = null }) {
+        const id = Number(db.prepare('INSERT INTO sanctions (user, chat, type, reason, by, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(user, chat, type, reason, by, now(), expires).lastInsertRowid);
+        events.emit('sanction', { action: 'add', sanction: sanctions.get(id), by });
+        return id;
+    },
     list: (user, chat) => {
         const [sql, args] = inChat(chat);
         return db.prepare(`SELECT * FROM sanctions WHERE user = ?${sql} ORDER BY created DESC`).all(user, ...args);
     },
     get: (id) => db.prepare('SELECT * FROM sanctions WHERE id = ?').get(id),
-    delete: (id) => db.prepare('DELETE FROM sanctions WHERE id = ?').run(id).changes > 0,
+    delete(id, by = null) {
+        const s = sanctions.get(id);
+        const ok = db.prepare('DELETE FROM sanctions WHERE id = ?').run(id).changes > 0;
+        if (ok) events.emit('sanction', { action: 'delete', sanction: s, by });
+        return ok;
+    },
     findActive: (user, chat, type) =>
         db.prepare('SELECT * FROM sanctions WHERE user = ? AND chat = ? AND type = ? AND active = 1 AND (expires IS NULL OR expires > ?) ORDER BY created DESC')
             .get(user, chat, type, now()),
-    deactivate: (user, chat, type) =>
-        db.prepare('UPDATE sanctions SET active = 0 WHERE user = ? AND chat = ? AND type = ? AND active = 1').run(user, chat, type).changes,
+    // notify = false : pas de notification (ex. un mute remplacé par un nouveau mute)
+    deactivate(user, chat, type, by = null, notify = true) {
+        const rows = db.prepare('SELECT * FROM sanctions WHERE user = ? AND chat = ? AND type = ? AND active = 1').all(user, chat, type);
+        db.prepare('UPDATE sanctions SET active = 0 WHERE user = ? AND chat = ? AND type = ? AND active = 1').run(user, chat, type);
+        if (notify) for (const s of rows) events.emit('sanction', { action: 'end', sanction: s, by });
+        return rows.length;
+    },
     expired: () => db.prepare('SELECT * FROM sanctions WHERE active = 1 AND expires IS NOT NULL AND expires <= ?').all(now()),
-    deactivateId: (id) => db.prepare('UPDATE sanctions SET active = 0 WHERE id = ?').run(id),
+    deactivateId(id, by = null) {
+        const s = sanctions.get(id);
+        db.prepare('UPDATE sanctions SET active = 0 WHERE id = ?').run(id);
+        if (s?.active) events.emit('sanction', { action: by ? 'end' : 'expire', sanction: s, by });
+    },
     count: (user, chat) => {
         const [sql, args] = inChat(chat);
         return db.prepare(`SELECT type, COUNT(*) AS n FROM sanctions WHERE user = ?${sql} GROUP BY type`).all(user, ...args);
@@ -128,8 +202,12 @@ const sanctions = {
 };
 
 const reports = {
-    add: ({ user, by, chat, reason }) =>
-        Number(db.prepare('INSERT INTO reports (user, by, chat, reason, created) VALUES (?, ?, ?, ?, ?)').run(user, by, chat, reason, now()).lastInsertRowid),
+    add({ user, by, chat, reason }) {
+        const id = Number(db.prepare('INSERT INTO reports (user, by, chat, reason, created) VALUES (?, ?, ?, ?, ?)').run(user, by, chat, reason, now()).lastInsertRowid);
+        events.emit('report', { action: 'add', report: reports.get(id), by });
+        return id;
+    },
+    get: (id) => db.prepare('SELECT * FROM reports WHERE id = ?').get(id),
     list: (limit, user, chat) => {
         const [sql, args] = inChat(chat);
         return user
@@ -140,7 +218,12 @@ const reports = {
         const [sql, args] = inChat(chat);
         return db.prepare(`SELECT COUNT(*) AS n FROM reports WHERE user = ?${sql}`).get(user, ...args).n;
     },
-    delete: (id) => db.prepare('DELETE FROM reports WHERE id = ?').run(id).changes > 0,
+    delete(id, by = null) {
+        const r = reports.get(id);
+        const ok = db.prepare('DELETE FROM reports WHERE id = ?').run(id).changes > 0;
+        if (ok) events.emit('report', { action: 'delete', report: r, by });
+        return ok;
+    },
     count: () => db.prepare('SELECT COUNT(*) AS n FROM reports').get().n,
 };
 
@@ -165,10 +248,35 @@ const cooldowns = {
 // Groupes activés / désactivés avec /group (gardés par /data clearAll)
 const groupOverrides = {
     all: () => db.prepare('SELECT * FROM group_overrides').all(),
-    set: (id, active, name, by) =>
+    set(id, active, name, by) {
         db.prepare(`INSERT INTO group_overrides (id, active, name, by, updated) VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET active = excluded.active, name = COALESCE(excluded.name, group_overrides.name), by = excluded.by, updated = excluded.updated`)
-            .run(id, active ? 1 : 0, name || null, by || null, now()),
+            .run(id, active ? 1 : 0, name || null, by || null, now());
+        events.emit('bot', { action: 'group', group: id, name, active, by });
+    },
+};
+
+// Abonnements aux notifications : une discussion (chat) reçoit les notifs d'un type
+//   mc        : target = adresse du serveur Minecraft
+//   sanctions : target = id du groupe surveillé, ou NULL = tous les groupes
+//   reports   : pareil
+//   bot       : target = NULL
+const notifs = {
+    add(chat, type, target, by) {
+        const exists = db.prepare('SELECT id FROM notifs WHERE chat = ? AND type = ? AND target IS ?').get(chat, type, target || null);
+        if (exists) return { id: exists.id, created: false };
+        const id = Number(db.prepare('INSERT INTO notifs (chat, type, target, by, created) VALUES (?, ?, ?, ?, ?)')
+            .run(chat, type, target || null, by || null, now()).lastInsertRowid);
+        return { id, created: true };
+    },
+    get: (id) => db.prepare('SELECT * FROM notifs WHERE id = ?').get(id),
+    list: (chat) => (chat
+        ? db.prepare('SELECT * FROM notifs WHERE chat = ? ORDER BY id').all(chat)
+        : db.prepare('SELECT * FROM notifs ORDER BY id').all()),
+    // Abonnements concernés par un événement (target NULL = tous)
+    forEvent: (type, target) => db.prepare('SELECT * FROM notifs WHERE type = ? AND (target IS NULL OR target = ?)').all(type, target ?? ''),
+    mcServers: () => db.prepare('SELECT DISTINCT target FROM notifs WHERE type = \'mc\'').all().map((r) => r.target),
+    delete: (id) => db.prepare('DELETE FROM notifs WHERE id = ?').run(id).changes > 0,
 };
 
 // Copie complète de la base dans data/backups/, renvoie le chemin du fichier
@@ -211,4 +319,4 @@ function clearAll() {
     return counts;
 }
 
-module.exports = { db, users, sanctions, reports, trophies, cooldowns, groupOverrides, backup, clearAll };
+module.exports = { db, events, settings, DEFAULT_PERMS, users, sanctions, reports, trophies, cooldowns, groupOverrides, notifs, backup, clearAll };

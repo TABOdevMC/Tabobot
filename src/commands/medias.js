@@ -2,10 +2,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { MessageMedia } = require('whatsapp-web.js');
+const { MessageMedia } = require('../wa/media');
 const config = require('../../config');
 
+const { sleep, formatDuration } = require('../utils');
+
 const category = 'medias';
+const partTimes = []; // heures d'envoi des parties de /dl multiple (limite par heure)
 
 // Média visé : celui du message cité, sinon celui du message lui-même (légende "/sticker")
 async function sourceMedia(ctx, types) {
@@ -154,12 +157,31 @@ module.exports = [
                 const partBytes = partSizeMB * MB;
                 const parts = Math.ceil(size / partBytes);
                 if (parts > 999) throw ctx.error(`Il faudrait ${parts} parties (999 max) : augmente partSizeMB ou baisse maxMultipleSizeMB.`);
+
+                // Anti-ban : nombre de parties limité par heure (tous les /dl confondus)
+                const perHour = Number(config.download.maxPartsPerHour) || 0;
+                if (perHour > 0) {
+                    const now = Date.now();
+                    while (partTimes.length && partTimes[0] <= now - 3600e3) partTimes.shift();
+                    if (parts > perHour) {
+                        throw ctx.error(`Il faudrait ${parts} parties, mais le bot en envoie ${perHour} max par heure (maxPartsPerHour). Augmente partSizeMB ou maxPartsPerHour.`);
+                    }
+                    if (partTimes.length + parts > perHour) {
+                        const freeAt = partTimes[partTimes.length + parts - perHour - 1] + 3600e3;
+                        throw ctx.error(`Limite de ${perHour} parties par heure atteinte (${partTimes.length} déjà envoyées). Réessaie dans ${formatDuration(freeAt - now)}.`);
+                    }
+                    for (let i = 0; i < parts; i++) partTimes.push(now); // réservées tout de suite
+                }
+                const [minDelay, maxDelay] = (config.download.partDelaySeconds || [15, 30]).map((s) => Number(s) * 1000);
                 const names = Array.from({ length: parts }, (_, i) => `${filename}.${String(i + 1).padStart(3, '0')}`);
-                await ctx.reply(`📦 Fichier de ${(size / MB).toFixed(1)} Mo : envoi en ${parts} parties de ${partSizeMB} Mo max.`);
+                const eta = parts > 1 ? ` (environ ${formatDuration((parts - 1) * (minDelay + maxDelay) / 2)}, une partie toutes les ${minDelay / 1000}-${maxDelay / 1000} s)` : '';
+                await ctx.reply(`📦 Fichier de ${(size / MB).toFixed(1)} Mo : envoi en ${parts} parties de ${partSizeMB} Mo max${eta}.`);
 
                 const fd = fs.openSync(file, 'r');
                 try {
                     for (let i = 0; i < parts; i++) {
+                        // Pause entre les parties : pas de rafale, et les autres messages du bot passent entre deux
+                        if (i > 0) await sleep(minDelay + Math.random() * Math.max(0, maxDelay - minDelay));
                         const len = Math.min(partBytes, size - i * partBytes);
                         const buf = Buffer.alloc(len);
                         fs.readSync(fd, buf, 0, len, i * partBytes);

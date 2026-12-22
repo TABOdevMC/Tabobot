@@ -72,7 +72,7 @@ module.exports = [
         async run(ctx) {
             const user = await ctx.target();
             if (!user) throw ctx.usage();
-            const n = sanctions.deactivate(user, ctx.chatId, 'tempban');
+            const n = sanctions.deactivate(user, ctx.chatId, 'tempban', ctx.sender);
             const result = await readd(ctx.chat, user).catch((e) => `Impossible de le réajouter : ${e.message}`);
             await ctx.reply(`✅ {@${user}} est débanni${n ? '' : ' (il n\'avait pas d\'exclusion active)'}.\n${result}`);
         },
@@ -89,7 +89,7 @@ module.exports = [
             const reason = ctx.args.join(' ');
             if (!reason) throw ctx.usage();
 
-            sanctions.deactivate(user, ctx.chatId, 'mute');
+            sanctions.deactivate(user, ctx.chatId, 'mute', ctx.sender, false); // remplacé par le nouveau mute
             const id = sanctions.add({ user, chat: ctx.chatId, type: 'mute', reason, by: ctx.sender, expires: duration ? Date.now() + duration : null });
             await ctx.send(`🔇 {@${user}} est mute ${duration ? `pour ${formatDuration(duration)}` : 'sans limite de durée'} (#${id}).\nRaison : ${reason}`);
         },
@@ -101,7 +101,7 @@ module.exports = [
         async run(ctx) {
             const user = await ctx.target();
             if (!user) throw ctx.usage();
-            const n = sanctions.deactivate(user, ctx.chatId, 'mute');
+            const n = sanctions.deactivate(user, ctx.chatId, 'mute', ctx.sender);
             await ctx.reply(n ? `🔊 {@${user}} n'est plus mute.` : `{@${user}} n'était pas mute.`);
         },
     },
@@ -129,7 +129,7 @@ module.exports = [
             const s = sanctions.get(id);
             if (!s || s.user !== user || s.type !== 'warn') throw ctx.error(`Aucun avertissement #${id} pour cet utilisateur.`);
             if (ctx.scope && s.chat !== ctx.scope) throw ctx.error(`L'avertissement #${id} a été donné dans un autre groupe.`);
-            sanctions.delete(id);
+            sanctions.delete(id, ctx.sender);
             await ctx.reply(`🗑️ Avertissement #${id} de {@${user}} supprimé.`);
         },
     },

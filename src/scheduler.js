@@ -1,10 +1,15 @@
-const { sanctions } = require('./db');
+const { sanctions, settings } = require('./db');
 const { humanSend } = require('./utils');
 const { readd } = require('./moderation');
 
+let timer = null;
+
 // Toutes les 30 s : fin des mutes et des exclusions temporaires
+// (en pause quand le bot est désactivé : elles sont traitées dès sa réactivation)
 function startScheduler(client) {
-    setInterval(async () => {
+    if (timer) return; // déjà lancé (l'événement "ready" peut revenir après une reconnexion)
+    timer = setInterval(async () => {
+        if (settings.isDisabled()) return;
         for (const s of sanctions.expired()) {
             sanctions.deactivateId(s.id);
             try {
@@ -22,4 +27,9 @@ function startScheduler(client) {
     }, 30_000);
 }
 
-module.exports = { startScheduler };
+function stopScheduler() {
+    clearInterval(timer);
+    timer = null;
+}
+
+module.exports = { startScheduler, stopScheduler };
