@@ -39,7 +39,7 @@ module.exports = {
     //   'QRCODE' = scanner un QR code (console ou panel admin)
     //   'CODE'   = « Se connecter avec un numéro de téléphone » : le bot affiche un code à 8 caractères
     //              (console et panel) à taper dans WhatsApp. Remplis botNumber avec le numéro du compte du bot.
-    connectionMode: 'QRCODE',
+    connectionMode: 'CODE',
     botNumber: '', // numéro du compte du bot, au format international sans "+" ni espaces (ex. '33612345678')
 
     // Chemin de ffmpeg (nécessaire pour /sticker sur une vidéo ou un gif)
